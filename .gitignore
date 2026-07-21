@@ -1,0 +1,6 @@
+# Virtual environment - regenerate with ./setup.sh, don't commit it
+.venv/
+
+# Python bytecode cache
+__pycache__/
+*.pyc
