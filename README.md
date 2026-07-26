@@ -101,12 +101,21 @@ Note that `start.sh`/`stop.sh` and autostart are independent of each other -
 autostart never starts or stops a currently running instance. Use whichever
 one matches what you actually want to change.
 
+The tray icon itself shows a small badge with the number of *other* devices
+currently on the network (everything except this machine and the gateway) -
+no badge when it's just you.
+
 You can also quit it via its own tray menu's "Quit" item, trigger an
 immediate rescan via "Rescan now" instead of waiting for the next 10-second
-cycle, or toggle autostart directly from the tray via Settings -> "Start on
-login" - a checkbox reflecting the actual current state, which just calls
-`enable_autostart.sh`/`disable_autostart.sh` under the hood (same config,
-same effect as running those scripts yourself).
+cycle, or use the Settings submenu:
+
+- **Start on login** - a checkbox reflecting the actual current state, which
+  just calls `enable_autostart.sh`/`disable_autostart.sh` under the hood
+  (same config, same effect as running those scripts yourself).
+- **Notify on connect / disconnect** - toggles the desktop notifications for
+  devices joining/leaving. The tray badge and menu keep updating either way;
+  this only silences the pop-ups. The choice is remembered across restarts
+  (stored in `~/.config/hotspot-tray/config.json`).
 
 All scripts are safe to run repeatedly - `start.sh`/`stop.sh` check whether
 it's already running/stopped first, `enable_autostart.sh`/

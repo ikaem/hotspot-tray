@@ -28,17 +28,40 @@ for _var in (
 ):
     os.environ.pop(_var, None)
 
+import json
 import subprocess
 import threading
 import time
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 import pystray
 
 SCAN_INTERVAL_SECONDS = 10
 SCRIPT_DIR = Path(__file__).resolve().parent
 AUTOSTART_DESKTOP_FILE = Path.home() / ".config/autostart/hotspot-tray.desktop"
+CONFIG_FILE = Path.home() / ".config/hotspot-tray/config.json"
+
+DEFAULT_CONFIG = {"notifications": True}
+
+
+def load_config():
+    """Load persisted settings, falling back to defaults for anything missing
+    or unreadable (first run, corrupt file). Only known keys are honored."""
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        stored = json.loads(CONFIG_FILE.read_text())
+    except (OSError, ValueError):
+        return cfg
+    for key in DEFAULT_CONFIG:
+        if key in stored:
+            cfg[key] = stored[key]
+    return cfg
+
+
+def save_config(cfg):
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
 
 
 def is_autostart_enabled():
@@ -119,6 +142,49 @@ def make_icon_image(color):
     return img
 
 
+def _load_badge_font(size):
+    """A bold TrueType font for the count badge, falling back to PIL's built-in
+    bitmap font if none of the common DejaVu paths are present (the font is a
+    Linux system font, but its exact location varies by distro)."""
+    for path in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ):
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def add_count_badge(base_img, count):
+    """Overlay a small connected-device count in the corner of the tray icon.
+    Returns the base image unchanged when count is 0, so an empty network shows
+    the plain icon with no badge."""
+    if count <= 0:
+        return base_img
+
+    img = base_img.convert("RGBA").copy()
+    width, height = img.size
+    draw = ImageDraw.Draw(img)
+
+    text = str(count) if count < 100 else "99+"
+    diameter = int(height * 0.66)
+    x0, y0 = width - diameter, height - diameter
+    x1, y1 = width - 1, height - 1
+    draw.ellipse((x0, y0, x1, y1), fill=(220, 50, 47, 255))
+
+    font = _load_badge_font(int(diameter * 0.6))
+    bbox = draw.textbbox((0, 0), text, font=font)
+    text_w = bbox[2] - bbox[0]
+    text_h = bbox[3] - bbox[1]
+    text_x = (x0 + x1) / 2 - text_w / 2 - bbox[0]
+    text_y = (y0 + y1) / 2 - text_h / 2 - bbox[1]
+    draw.text((text_x, text_y), text, font=font, fill=(255, 255, 255, 255))
+    return img
+
+
 def load_theme_icon(name, size=64):
     """Resolve a themed icon name to a PIL image via GTK's own icon theme
     lookup - the same mechanism (and so the same actual icon file) used to
@@ -169,13 +235,24 @@ class HotspotWatcher:
         self.current = set()
         self.lock = threading.Lock()
 
-        icon_image = load_theme_icon("network-wireless-symbolic") or make_icon_image("gray")
+        self.config = load_config()
+        self.notifications_enabled = self.config["notifications"]
+
+        self.base_icon_image = (
+            load_theme_icon("network-wireless-symbolic") or make_icon_image("gray")
+        )
         self.icon = pystray.Icon(
             "hotspot-watch",
-            icon_image,
+            self.base_icon_image,
             "Hotspot Watch - starting...",
             menu=self.build_menu(),
         )
+
+    def other_device_count(self):
+        """Devices on the network that aren't this machine or the gateway - the
+        count worth watching on a hotspot, and what the tray badge shows."""
+        with self.lock:
+            return len(self.current - self.known)
 
     def label_for(self, ip):
         tags = []
@@ -207,6 +284,11 @@ class HotspotWatcher:
                 self.toggle_autostart,
                 checked=lambda item: is_autostart_enabled(),
             ),
+            pystray.MenuItem(
+                "Notify on connect / disconnect",
+                self.toggle_notifications,
+                checked=lambda item: self.notifications_enabled,
+            ),
         )
 
         return pystray.Menu(
@@ -226,6 +308,12 @@ class HotspotWatcher:
         subprocess.run([str(SCRIPT_DIR / script)])
         icon.update_menu()
 
+    def toggle_notifications(self, icon, item):
+        self.notifications_enabled = not self.notifications_enabled
+        self.config["notifications"] = self.notifications_enabled
+        save_config(self.config)
+        icon.update_menu()
+
     def scan_once(self):
         if not self.subnet:
             return
@@ -239,15 +327,18 @@ class HotspotWatcher:
             departed_ips = self.current - found
             self.current = found
 
-        for ip in sorted(new_ips):
-            notify("New device on network", self.label_for(ip))
+        if self.notifications_enabled:
+            for ip in sorted(new_ips):
+                notify("New device on network", self.label_for(ip))
 
-        for ip in sorted(departed_ips):
-            notify("Device disconnected", self.label_for(ip))
+            for ip in sorted(departed_ips):
+                notify("Device disconnected", self.label_for(ip))
 
+        count = self.other_device_count()
         self.icon.menu = self.build_menu()
         self.icon.update_menu()
-        self.icon.title = f"Hotspot Watch - {len(self.current)} device(s)"
+        self.icon.icon = add_count_badge(self.base_icon_image, count)
+        self.icon.title = f"Hotspot Watch - {count} other device(s)"
 
     def loop(self):
         while True:

@@ -27,10 +27,11 @@ the tradeoffs aren't lost.
 ## Thread safety
 
 - [ ] **Icon state mutated from the scan thread.** `scan_once()` sets
-      `self.icon.menu` and `self.icon.title` from the scan thread while
-      pystray's own thread renders the icon. `self.lock` only guards
-      `self.current`, not the icon mutations. Works in practice but is
+      `self.icon.menu`, `self.icon.icon`, and `self.icon.title` from the scan
+      thread while pystray's own thread renders the icon. `self.lock` only
+      guards `self.current`, not the icon mutations. Works in practice but is
       technically racy; worth tightening if flicker/inconsistency ever shows up.
+      (The count-badge repaint of `self.icon.icon` extends this same pattern.)
 
 ## Project hygiene
 
