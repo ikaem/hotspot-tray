@@ -223,17 +223,14 @@ def notify(title, message):
 
 class HotspotWatcher:
     def __init__(self):
-        self.own_ip, self.subnet = detect_own_ip_and_subnet()
-        self.gateway_ip = detect_gateway()
-
+        self.own_ip = None
+        self.subnet = None
+        self.gateway_ip = None
         self.known = set()
-        if self.own_ip:
-            self.known.add(self.own_ip)
-        if self.gateway_ip:
-            self.known.add(self.gateway_ip)
-
         self.current = set()
         self.lock = threading.Lock()
+
+        self.refresh_network()
 
         self.config = load_config()
         self.notifications_enabled = self.config["notifications"]
@@ -247,6 +244,37 @@ class HotspotWatcher:
             "Hotspot Watch - starting...",
             menu=self.build_menu(),
         )
+
+    def refresh_network(self):
+        """Re-detect this machine's IP, subnet, and gateway. The network can
+        change (switching hotspots / WiFi) while the watcher keeps running, and
+        everything downstream depends on these - which subnet to scan, and which
+        IPs count as 'this machine' and 'gateway'. Detecting only once at
+        startup meant a network switch left it scanning a stale subnet (and
+        badging a bogus count). Returns True if the network changed since the
+        last check, so the caller can reset accumulated state instead of
+        reporting every device on the new network as a fresh arrival."""
+        own_ip, subnet = detect_own_ip_and_subnet()
+        gateway_ip = detect_gateway()
+        changed = (own_ip, subnet, gateway_ip) != (
+            self.own_ip, self.subnet, self.gateway_ip
+        )
+
+        self.own_ip = own_ip
+        self.subnet = subnet
+        self.gateway_ip = gateway_ip
+
+        known = set()
+        if own_ip:
+            known.add(own_ip)
+        if gateway_ip:
+            known.add(gateway_ip)
+
+        with self.lock:
+            self.known = known
+            if changed:
+                self.current = set()
+        return changed
 
     def other_device_count(self):
         """Devices on the network that aren't this machine or the gateway - the
@@ -315,8 +343,19 @@ class HotspotWatcher:
         icon.update_menu()
 
     def scan_once(self):
+        network_changed = self.refresh_network()
+
         if not self.subnet:
+            # No network - clear state so the badge doesn't keep showing a
+            # stale count from the network we were on before.
+            with self.lock:
+                self.current = set()
+            self.icon.menu = self.build_menu()
+            self.icon.update_menu()
+            self.icon.icon = add_count_badge(self.base_icon_image, 0)
+            self.icon.title = "Hotspot Watch - no network"
             return
+
         try:
             found = scan(self.subnet)
         except Exception:
@@ -327,7 +366,11 @@ class HotspotWatcher:
             departed_ips = self.current - found
             self.current = found
 
-        if self.notifications_enabled:
+        # On a network change, refresh_network() already cleared self.current,
+        # so every device here would look 'new' - suppress the notification
+        # flood, but still update the badge/menu below to reflect the new
+        # network right away.
+        if self.notifications_enabled and not network_changed:
             for ip in sorted(new_ips):
                 notify("New device on network", self.label_for(ip))
 

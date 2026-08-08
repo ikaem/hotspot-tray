@@ -15,6 +15,13 @@ the tradeoffs aren't lost.
 
 ## Robustness
 
+- [x] **Stale network parameters on hotspot/WiFi switch.** `own_ip`/`subnet`/
+      `gateway` were detected only once at startup, so switching networks left
+      it scanning a stale subnet and badging a bogus count (observed: a real
+      "99+" after moving hotspots). Fixed by `refresh_network()`, called at the
+      top of every `scan_once()`, which re-detects and resets accumulated state
+      on change (suppressing the would-be notification flood for that first
+      scan) and shows "no network" when disconnected.
 - [ ] **Silent failure swallowing.** `scan_once()` catches all exceptions and
       returns quietly. A persistently broken `nmap` would leave the tray stuck
       at "(scanning...)" with no signal to the user. Consider surfacing repeated
